@@ -179,14 +179,14 @@ def _select_recent_candidates(
 
 def _select_anchor_candidates(
     candidates: list[RelayKVBlockCandidate],
-    selected_ids: set[int],
+    selected_ids: set[tuple[int | None, int | None, int]],
     budget_blocks: int,
 ) -> RelayKVClassBlockSelection:
     eligible = sorted(
         [
             candidate
             for candidate in candidates
-            if candidate.block_id not in selected_ids and candidate.is_anchor
+            if _candidate_key(candidate) not in selected_ids and candidate.is_anchor
         ],
         key=lambda candidate: (
             -_score_value(candidate),
@@ -199,19 +199,21 @@ def _select_anchor_candidates(
         class_name="anchor",
         selected_block_ids=[candidate.block_id for candidate in selected],
         overflow_block_ids=[candidate.block_id for candidate in overflow],
+        selected_block_keys=[_candidate_key(candidate) for candidate in selected],
+        overflow_block_keys=[_candidate_key(candidate) for candidate in overflow],
     )
 
 
 def _select_retrieved_candidates(
     candidates: list[RelayKVBlockCandidate],
-    selected_ids: set[int],
+    selected_ids: set[tuple[int | None, int | None, int]],
     budget_blocks: int,
 ) -> RelayKVClassBlockSelection:
     eligible = sorted(
         [
             candidate
             for candidate in candidates
-            if candidate.block_id not in selected_ids
+            if _candidate_key(candidate) not in selected_ids
             and candidate.is_retrieval_candidate
         ],
         key=lambda candidate: (-_score_value(candidate), candidate.block_id),
@@ -222,6 +224,8 @@ def _select_retrieved_candidates(
         class_name="retrieved",
         selected_block_ids=[candidate.block_id for candidate in selected],
         overflow_block_ids=[candidate.block_id for candidate in overflow],
+        selected_block_keys=[_candidate_key(candidate) for candidate in selected],
+        overflow_block_keys=[_candidate_key(candidate) for candidate in overflow],
     )
 
 
