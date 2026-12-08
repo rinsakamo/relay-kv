@@ -437,3 +437,72 @@ def test_fixed_budget_block_selection_script_roundtrip(tmp_path: Path) -> None:
     assert loaded["decision_state"] == "dry_run_ready"
     assert loaded["materialized_working_tokens"] <= 2048
     assert loaded["no_kv_materialization"] is True
+
+
+def test_fixed_budget_selection_preserves_same_block_id_across_layers_and_head_groups() -> None:
+    candidates = [
+        RelayKVBlockCandidate(
+            block_id=7, token_start=0, token_end=64, score=1.0,
+            is_recent=True, is_anchor=False, is_retrieval_candidate=False,
+            layer_id=0, kv_head_group=0,
+        ),
+        RelayKVBlockCandidate(
+            block_id=7, token_start=0, token_end=64, score=1.0,
+            is_recent=True, is_anchor=False, is_retrieval_candidate=False,
+            layer_id=1, kv_head_group=0,
+        ),
+        RelayKVBlockCandidate(
+            block_id=7, token_start=0, token_end=64, score=1.0,
+            is_recent=True, is_anchor=False, is_retrieval_candidate=False,
+            layer_id=1, kv_head_group=1,
+        ),
+    ]
+    decision = build_relaykv_fixed_budget_block_selection_decision(
+        fixed_budget_decision=build_relaykv_fixed_budget_working_set_decision(
+            config=RelayKVFixedBudgetConfig(
+                total_working_budget_tokens=2048,
+                recent_budget_tokens=192,
+                anchor_budget_tokens=0,
+                retrieved_budget_tokens=0,
+                block_size=64,
+            )
+        ),
+        candidates=candidates,
+        block_size=64,
+    )
+
+    assert decision.selected_block_ids_by_class["recent"] == [7, 7, 7]
+    assert decision.selected_block_keys_by_class["recent"] == [
+        (0, 0, 7), (1, 0, 7), (1, 1, 7)
+    ]
+    summary = decision.summary()
+    assert summary["selected_block_keys_by_class"]["recent"] == [
+        {"layer_id": 0, "kv_head_group": 0, "block_id": 7},
+        {"layer_id": 1, "kv_head_group": 0, "block_id": 7},
+        {"layer_id": 1, "kv_head_group": 1, "block_id": 7},
+    ]
+
+
+def test_fixed_budget_selection_collapses_only_exact_duplicate_identity() -> None:
+    candidate = RelayKVBlockCandidate(
+        block_id=3, token_start=0, token_end=64, score=1.0,
+        is_recent=True, is_anchor=False, is_retrieval_candidate=False,
+        layer_id=2, kv_head_group=1,
+    )
+    decision = build_relaykv_fixed_budget_block_selection_decision(
+        fixed_budget_decision=build_relaykv_fixed_budget_working_set_decision(
+            config=RelayKVFixedBudgetConfig(
+                total_working_budget_tokens=2048,
+                recent_budget_tokens=128,
+                anchor_budget_tokens=0,
+                retrieved_budget_tokens=0,
+                block_size=64,
+            )
+        ),
+        candidates=[candidate, candidate],
+        block_size=64,
+    )
+
+    assert decision.selected_block_ids_by_class["recent"] == [3]
+    assert decision.selected_block_keys_by_class["recent"] == [(2, 1, 3)]
+    assert "duplicate_block_identity_inputs_collapsed:1" in decision.notes
