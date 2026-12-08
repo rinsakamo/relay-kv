@@ -1,0 +1,28 @@
+name: RelayKV block-selection tests
+
+on:
+  push:
+    paths:
+      - "relaykv/fixed_budget_block_selection.py"
+      - "relaykv/fixed_budget_working_set.py"
+      - "tests/test_relaykv_fixed_budget_block_selection.py"
+      - ".github/workflows/block-selection-tests.yml"
+  pull_request:
+    paths:
+      - "relaykv/fixed_budget_block_selection.py"
+      - "relaykv/fixed_budget_working_set.py"
+      - "tests/test_relaykv_fixed_budget_block_selection.py"
+      - ".github/workflows/block-selection-tests.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest torch
+      - name: Run fixed-budget selection tests
+        run: python -m pytest -q tests/test_relaykv_fixed_budget_block_selection.py
