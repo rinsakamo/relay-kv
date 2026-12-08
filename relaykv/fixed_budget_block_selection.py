@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .fixed_budget_working_set import RelayKVFixedBudgetWorkingSetDecision
@@ -37,12 +37,16 @@ class RelayKVClassBlockSelection:
     class_name: str
     selected_block_ids: list[int]
     overflow_block_ids: list[int]
+    selected_block_keys: list[tuple[int | None, int | None, int]] = field(default_factory=list)
+    overflow_block_keys: list[tuple[int | None, int | None, int]] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
         return {
             "class_name": self.class_name,
             "selected_block_ids": list(self.selected_block_ids),
             "overflow_block_ids": list(self.overflow_block_ids),
+            "selected_block_keys": [_key_summary(key) for key in self.selected_block_keys],
+            "overflow_block_keys": [_key_summary(key) for key in self.overflow_block_keys],
         }
 
 
@@ -63,6 +67,9 @@ class RelayKVFixedBudgetBlockSelectionDecision:
     notes: list[str]
     no_kv_materialization: bool = True
     selection_by_class: dict[str, RelayKVClassBlockSelection] | None = None
+    selected_block_keys_by_class: dict[str, list[tuple[int | None, int | None, int]]] = field(default_factory=dict)
+    rejected_block_keys: list[tuple[int | None, int | None, int]] = field(default_factory=list)
+    overflow_block_keys: list[tuple[int | None, int | None, int]] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -73,6 +80,7 @@ class RelayKVFixedBudgetBlockSelectionDecision:
                 name: list(block_ids)
                 for name, block_ids in self.selected_block_ids_by_class.items()
             },
+            "selected_block_keys_by_class": {name: [_key_summary(key) for key in keys] for name, keys in self.selected_block_keys_by_class.items()},
             "selected_block_count_by_class": dict(self.selected_block_count_by_class),
             "selected_token_estimate_by_class": dict(
                 self.selected_token_estimate_by_class
@@ -81,7 +89,9 @@ class RelayKVFixedBudgetBlockSelectionDecision:
             "transient_budget_tokens": self.transient_budget_tokens,
             "estimated_working_tokens": self.estimated_working_tokens,
             "rejected_block_ids": list(self.rejected_block_ids),
+            "rejected_block_keys": [_key_summary(key) for key in self.rejected_block_keys],
             "overflow_block_ids": list(self.overflow_block_ids),
+            "overflow_block_keys": [_key_summary(key) for key in self.overflow_block_keys],
             "rejection_reason_counts": dict(self.rejection_reason_counts),
             "notes": list(self.notes),
             "no_kv_materialization": self.no_kv_materialization,
@@ -91,6 +101,15 @@ class RelayKVFixedBudgetBlockSelectionDecision:
             },
         }
 
+
+
+def _candidate_key(candidate: RelayKVBlockCandidate) -> tuple[int | None, int | None, int]:
+    return (candidate.layer_id, candidate.kv_head_group, candidate.block_id)
+
+
+def _key_summary(key: tuple[int | None, int | None, int]) -> dict[str, int | None]:
+    layer_id, kv_head_group, block_id = key
+    return {"layer_id": layer_id, "kv_head_group": kv_head_group, "block_id": block_id}
 
 def build_synthetic_block_candidates(
     *,
@@ -133,14 +152,14 @@ def _score_value(candidate: RelayKVBlockCandidate) -> float:
 
 def _select_recent_candidates(
     candidates: list[RelayKVBlockCandidate],
-    selected_ids: set[int],
+    selected_ids: set[tuple[int | None, int | None, int]],
     budget_blocks: int,
 ) -> RelayKVClassBlockSelection:
     eligible = sorted(
         [
             candidate
             for candidate in candidates
-            if candidate.block_id not in selected_ids and candidate.is_recent
+            if _candidate_key(candidate) not in selected_ids and candidate.is_recent
         ],
         key=lambda candidate: (
             -candidate.token_end,
@@ -153,6 +172,8 @@ def _select_recent_candidates(
         class_name="recent",
         selected_block_ids=[candidate.block_id for candidate in selected],
         overflow_block_ids=[candidate.block_id for candidate in overflow],
+        selected_block_keys=[_candidate_key(candidate) for candidate in selected],
+        overflow_block_keys=[_candidate_key(candidate) for candidate in overflow],
     )
 
 
@@ -217,7 +238,7 @@ def build_relaykv_fixed_budget_block_selection_decision(
         "selection_priority:recent,anchor,retrieved",
         "block_selection_dry_run_only",
     ]
-    selected_ids: set[int] = set()
+    selected_ids: set[tuple[int | None, int | None, int]] = set()
     budget_summary = fixed_budget_decision.summary()
     class_budget_counts = {
         "recent": int(
@@ -236,21 +257,21 @@ def build_relaykv_fixed_budget_block_selection_decision(
         selected_ids,
         class_budget_counts["recent"],
     )
-    selected_ids.update(recent_selection.selected_block_ids)
+    selected_ids.update(recent_selection.selected_block_keys)
 
     anchor_selection = _select_anchor_candidates(
         candidates,
         selected_ids,
         class_budget_counts["anchor"],
     )
-    selected_ids.update(anchor_selection.selected_block_ids)
+    selected_ids.update(anchor_selection.selected_block_keys)
 
     retrieved_selection = _select_retrieved_candidates(
         candidates,
         selected_ids,
         class_budget_counts["retrieved"],
     )
-    selected_ids.update(retrieved_selection.selected_block_ids)
+    selected_ids.update(retrieved_selection.selected_block_keys)
 
     selection_by_class = {
         "recent": recent_selection,
@@ -270,34 +291,31 @@ def build_relaykv_fixed_budget_block_selection_decision(
         for name, selection in selection_by_class.items()
     }
 
-    overflow_reason_by_id: dict[int, str] = {}
+    overflow_reason_by_key: dict[tuple[int | None, int | None, int], str] = {}
     for class_name, selection in selection_by_class.items():
-        for block_id in selection.overflow_block_ids:
-            overflow_reason_by_id.setdefault(block_id, f"overflow_{class_name}_budget")
+        for key in selection.overflow_block_keys:
+            overflow_reason_by_key.setdefault(key, f"overflow_{class_name}_budget")
 
-    selected_all_ids = {
-        block_id
-        for block_ids in selected_block_ids_by_class.values()
-        for block_id in block_ids
+    selected_all_keys = {
+        key for selection in selection_by_class.values()
+        for key in selection.selected_block_keys
     }
-    rejected_block_ids = [
-        candidate.block_id
-        for candidate in candidates
-        if candidate.block_id not in selected_all_ids
+    rejected_candidates = [
+        candidate for candidate in candidates
+        if _candidate_key(candidate) not in selected_all_keys
     ]
-    overflow_block_ids = sorted(
-        block_id
-        for block_id in overflow_reason_by_id.keys()
-        if block_id not in selected_all_ids
+    rejected_block_ids = [candidate.block_id for candidate in rejected_candidates]
+    rejected_block_keys = [_candidate_key(candidate) for candidate in rejected_candidates]
+    overflow_block_keys = sorted(
+        (key for key in overflow_reason_by_key if key not in selected_all_keys),
+        key=lambda key: (key[0] if key[0] is not None else -1,
+                         key[1] if key[1] is not None else -1, key[2]),
     )
+    overflow_block_ids = [key[2] for key in overflow_block_keys]
 
     rejection_reason_counts: dict[str, int] = {}
-    for candidate in candidates:
-        if candidate.block_id in selected_all_ids:
-            continue
-        reason = overflow_reason_by_id.get(candidate.block_id)
-        if reason is None:
-            reason = "not_selected_by_priority"
+    for candidate in rejected_candidates:
+        reason = overflow_reason_by_key.get(_candidate_key(candidate), "not_selected_by_priority")
         rejection_reason_counts[reason] = rejection_reason_counts.get(reason, 0) + 1
 
     if selected_block_count_by_class["recent"] < class_budget_counts["recent"]:
@@ -315,8 +333,10 @@ def build_relaykv_fixed_budget_block_selection_decision(
     else:
         decision_state = fixed_budget_decision.decision_state
 
-    if len(selected_all_ids) != sum(selected_block_count_by_class.values()):
-        notes.append("duplicate_block_ids_detected_and_removed")
+    if len(selected_all_keys) != sum(selected_block_count_by_class.values()):
+        notes.append("duplicate_block_identity_detected_and_removed")
+    if len({candidate.block_id for candidate in candidates}) < len(candidates):
+        notes.append("block_id_collisions_across_layer_or_head_group_are_preserved")
 
     return RelayKVFixedBudgetBlockSelectionDecision(
         decision_state=decision_state,
@@ -334,4 +354,7 @@ def build_relaykv_fixed_budget_block_selection_decision(
         notes=notes,
         no_kv_materialization=True,
         selection_by_class=selection_by_class,
+        selected_block_keys_by_class={name: selection.selected_block_keys for name, selection in selection_by_class.items()},
+        rejected_block_keys=rejected_block_keys,
+        overflow_block_keys=overflow_block_keys,
     )
