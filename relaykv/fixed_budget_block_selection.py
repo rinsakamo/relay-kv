@@ -238,6 +238,17 @@ def build_relaykv_fixed_budget_block_selection_decision(
         "selection_priority:recent,anchor,retrieved",
         "block_selection_dry_run_only",
     ]
+    unique_candidates: dict[tuple[int | None, int | None, int], RelayKVBlockCandidate] = {}
+    duplicate_identity_count = 0
+    for candidate in candidates:
+        key = _candidate_key(candidate)
+        if key in unique_candidates:
+            duplicate_identity_count += 1
+            continue
+        unique_candidates[key] = candidate
+    candidates = list(unique_candidates.values())
+    if duplicate_identity_count:
+        notes.append(f"duplicate_block_identity_inputs_collapsed:{duplicate_identity_count}")
     selected_ids: set[tuple[int | None, int | None, int]] = set()
     budget_summary = fixed_budget_decision.summary()
     class_budget_counts = {
